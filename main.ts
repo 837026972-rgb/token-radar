@@ -6,7 +6,7 @@
 // together: read the snapshot, score it, lay out the output directory, and
 // prove the board is one the gate will take before anything is written.
 
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
@@ -16,8 +16,12 @@ import { buildDossier } from './vendor/makefun-board.ts';
 const TEXT_CAP_BYTES = 65_536;
 /** Where the snapshot lives when no --input is given. */
 const DEFAULT_INPUT = 'input/snapshot.json';
+/** The sealed snapshot's fixed location in the grading sandbox. */
+const GRADER_INPUT = '/input/snapshot.json';
 /** Where the outputs go when MAKEFUN_OUTPUT_DIR is not set. */
 const DEFAULT_OUTPUT = 'output';
+/** The outputs' fixed location in the grading sandbox. */
+const GRADER_OUTPUT = '/output';
 
 /** The value of a `--flag value` or `--flag=value` argument, or null. */
 function flagValue(argv: string[], flag: string): string | null {
@@ -32,6 +36,40 @@ function flagValue(argv: string[], flag: string): string | null {
 /** The directory this file lives in: the repository's root, wherever it is run from. */
 function repositoryRoot(): string {
   return dirname(fileURLToPath(import.meta.url));
+}
+
+/**
+ * Where to read the snapshot from: the --input flag wins; otherwise the
+ * grading sandbox's fixed /input/snapshot.json, then one shipped next to
+ * this file, then the legacy current-directory path. Throws naming every
+ * path tried when none of them exists.
+ */
+function resolveInputPath(argv: string[], root: string): string {
+  const flag = flagValue(argv, '--input');
+  if (flag !== null) return flag;
+  const candidates = [GRADER_INPUT, join(root, 'input', 'snapshot.json'), DEFAULT_INPUT];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error(`no snapshot found; tried ${candidates.map((c) => `'${c}'`).join(', ')}`);
+}
+
+/**
+ * Where to write the outputs: MAKEFUN_OUTPUT_DIR wins, then the --output
+ * flag, then the grading sandbox's fixed /output when it can be made, then
+ * the legacy current-directory 'output'.
+ */
+function resolveOutputDir(argv: string[]): string {
+  const env = process.env.MAKEFUN_OUTPUT_DIR;
+  if (env !== undefined) return env;
+  const flag = flagValue(argv, '--output');
+  if (flag !== null) return flag;
+  try {
+    mkdirSync(GRADER_OUTPUT, { recursive: true });
+    return GRADER_OUTPUT;
+  } catch {
+    return DEFAULT_OUTPUT;
+  }
 }
 
 /** Empty a directory if it is there, then make it (parents included). */
@@ -64,9 +102,9 @@ function writeBytes(path: string, bytes: Uint8Array): void {
  */
 function run(): void {
   const argv = process.argv.slice(2);
-  const inputPath = flagValue(argv, '--input') ?? DEFAULT_INPUT;
-  const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? flagValue(argv, '--output') ?? DEFAULT_OUTPUT;
   const root = repositoryRoot();
+  const inputPath = resolveInputPath(argv, root);
+  const outputDir = resolveOutputDir(argv);
 
   const snapshot = parseSnapshot(readFileSync(inputPath, 'utf8'));
   const { board, radar } = buildRadar(snapshot);
